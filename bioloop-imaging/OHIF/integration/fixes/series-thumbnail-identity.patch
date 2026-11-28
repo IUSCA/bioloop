@@ -1,0 +1,11 @@
+diff --git a/extensions/default/src/Panels/StudyBrowser/PanelStudyBrowser.tsx b/extensions/default/src/Panels/StudyBrowser/PanelStudyBrowser.tsx
+--- a/extensions/default/src/Panels/StudyBrowser/PanelStudyBrowser.tsx
++++ b/extensions/default/src/Panels/StudyBrowser/PanelStudyBrowser.tsx
+@@ -748,6 +748,7 @@ function _mapDisplaySets(displaySets, displaySetLoadingState, thumbnailImageSrcMap,
+         loadingProgress,
+         countIcon: ds.countIcon,
+         messages: ds.messages,
++        SeriesInstanceUID: ds.SeriesInstanceUID,
+         StudyInstanceUID: ds.StudyInstanceUID,
+         componentType,
+         imageSrc: thumbnailSrc || thumbnailImageSrcMap[displaySetInstanceUID],
