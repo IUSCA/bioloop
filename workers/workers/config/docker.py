@@ -53,5 +53,6 @@ config = {
     },
     'logs': {
         'register_ondemand': '/opt/sca/logs/register_ondemand'
-    }
+    },
+    'delete_after_archive': True,
 }

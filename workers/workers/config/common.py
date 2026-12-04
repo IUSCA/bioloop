@@ -157,4 +157,5 @@ config = {
     'enabled_features': {
         'notifications': False,
     },
+    'delete_after_archive': False,
 }
