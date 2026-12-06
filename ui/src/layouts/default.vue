@@ -10,17 +10,28 @@
     <Alerts v-if="auth.isFeatureEnabled('alerts')" class="shrink-0" />
 
     <div class="relative flex min-h-0 flex-1">
+      <button
+        v-if="isMobileSidebarOpen"
+        type="button"
+        aria-label="Close sidebar"
+        class="absolute inset-0 z-20 bg-black/40"
+        @click="isSidebarCollapsed = true"
+      />
       <nav
         aria-label="menu nav"
         class="h-full content-center flex-none shadow-xl"
         :class="
-          breakpoint.smDown ? 'absolute inset-y-0 left-0 z-20' : 'relative'
+          breakpoint.smDown ? 'absolute inset-y-0 left-0 z-30' : 'relative'
         "
         :inert="isSidebarCollapsed"
       >
         <Sidebar :is-sidebar-collapsed="isSidebarCollapsed" />
       </nav>
-      <main id="main" class="flex min-w-0 flex-1 flex-col overflow-y-auto">
+      <main
+        id="main"
+        class="flex min-w-0 flex-1 flex-col overflow-y-auto"
+        :inert="isMobileSidebarOpen"
+      >
         <div class="grow px-2 md:px-6 pb-10 pt-4">
           <LeaveBreadcrumbs class="mb-2" />
           <router-view></router-view>
@@ -35,15 +46,26 @@
 import { useAlertStore } from "@/stores/alert";
 import { useAuthStore } from "@/stores/auth";
 import { useUIStore } from "@/stores/ui";
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useBreakpoint } from "vuestic-ui";
 
 const auth = useAuthStore();
 const breakpoint = useBreakpoint();
+const route = useRoute();
 const ui = useUIStore();
 const alertStore = useAlertStore();
 
 const isSidebarCollapsed = ref(breakpoint.smDown);
+const isMobileSidebarOpen = computed(
+  () => breakpoint.smDown && !isSidebarCollapsed.value,
+);
+
+watch(
+  () => route.path,
+  () => {
+    if (breakpoint.smDown) isSidebarCollapsed.value = true;
+  },
+);
 
 watch(
   () => breakpoint.current,
