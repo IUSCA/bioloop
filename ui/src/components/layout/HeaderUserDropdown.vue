@@ -35,7 +35,7 @@
           v-if="auth.isSpoofing"
           type="button"
           class="flex w-full items-center gap-3 px-3 py-2 text-left va-link focus-visible:outline focus-visible:outline-2 focus-visible:outline-current"
-          @click="stopLoggingInAs"
+          @click="auth.stopSpoofing"
         >
           <div class="flex-none">
             <Icon icon="mdi-logout-variant" class="text-2xl" />
@@ -64,10 +64,6 @@
 import { useAuthStore } from "@/stores/auth";
 
 const auth = useAuthStore();
-
-function stopLoggingInAs() {
-  if (auth.isSpoofing) auth.logout();
-}
 </script>
 
 <style>

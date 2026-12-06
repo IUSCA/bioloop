@@ -58,9 +58,10 @@ describe("Auth session storage selection", () => {
 
     session.saveSession(spoofLogin, { spoof: true });
 
-    expect(JSON.parse(sessionStorage.getItem("auth.spoof"))).toEqual(
-      spoofLogin,
-    );
+    expect(JSON.parse(sessionStorage.getItem("auth.spoof"))).toEqual({
+      ...spoofLogin,
+      logoutId: "",
+    });
     expect(JSON.parse(localStorage.getItem("user"))).toEqual(
       normalLogin.profile,
     );
@@ -78,9 +79,10 @@ describe("Auth session storage selection", () => {
 
     session.saveSession(refreshedLogin);
 
-    expect(JSON.parse(sessionStorage.getItem("auth.spoof"))).toEqual(
-      refreshedLogin,
-    );
+    expect(JSON.parse(sessionStorage.getItem("auth.spoof"))).toEqual({
+      ...refreshedLogin,
+      logoutId: "",
+    });
     expect(session.token.value).toBe(refreshedLogin.token);
     expect(session.isSpoofing.value).toBe(true);
     expect(localStorage.getItem("token")).toBe(normalLogin.token);
@@ -133,7 +135,7 @@ describe("Auth session cleanup", () => {
     expect(sessionStorage.getItem("draft")).toBe("unsaved changes");
   });
 
-  it("preserves the spoof session when another tab clears the normal login", async () => {
+  it("clears the spoof session when another tab broadcasts a logout", async () => {
     session.saveSession(normalLogin, { spoof: false });
     await nextTick();
     session.saveSession(spoofLogin, { spoof: true });
@@ -142,6 +144,7 @@ describe("Auth session cleanup", () => {
     for (const [key, value] of [
       ["token", ""],
       ["user", "{}"],
+      ["auth.logout", "other-tab-logout"],
     ]) {
       const oldValue = localStorage.getItem(key);
       localStorage.setItem(key, value);
@@ -156,18 +159,10 @@ describe("Auth session cleanup", () => {
     }
     await nextTick();
 
-    expect(session.isSpoofing.value).toBe(true);
-    expect(session.user.value).toEqual(spoofLogin.profile);
-    expect(session.token.value).toBe(spoofLogin.token);
-    expect(JSON.parse(sessionStorage.getItem("auth.spoof"))).toEqual(
-      spoofLogin,
-    );
-
-    session.clearSession();
-
     expect(session.isSpoofing.value).toBe(false);
     expect(session.user.value).toEqual({});
     expect(session.token.value).toBe("");
+    expect(sessionStorage.getItem("auth.spoof")).toBeNull();
   });
 });
 
@@ -232,6 +227,33 @@ describe("Auth session restoration", () => {
     expect(session.token.value).toBe(data.token);
     expect(JSON.parse(sessionStorage.getItem("auth.spoof"))).toEqual(data);
     expect(localStorage.getItem("token")).toBe(normalLogin.token);
+  });
+
+  it("discards a restored spoof session created before a shared logout", () => {
+    localStorage.setItem("auth.logout", "latest-logout");
+    sessionStorage.setItem(
+      "auth.spoof",
+      JSON.stringify({ ...spoofLogin, logoutId: "previous-logout" }),
+    );
+
+    session = useAuthSession();
+
+    expect(sessionStorage.getItem("auth.spoof")).toBeNull();
+    expect(session.isSpoofing.value).toBe(false);
+    expect(session.token.value).toBe(normalLogin.token);
+  });
+
+  it("restores a spoof session started after the last shared logout", () => {
+    localStorage.setItem("auth.logout", "latest-logout");
+    sessionStorage.setItem(
+      "auth.spoof",
+      JSON.stringify({ ...spoofLogin, logoutId: "latest-logout" }),
+    );
+
+    session = useAuthSession();
+
+    expect(session.isSpoofing.value).toBe(true);
+    expect(session.token.value).toBe(spoofLogin.token);
   });
 
   it("falls back to logged out when both the stored spoof and normal login are unavailable", () => {

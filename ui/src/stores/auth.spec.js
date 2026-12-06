@@ -29,6 +29,23 @@ function loginData(username, roles) {
   return { profile: { username, roles }, token };
 }
 
+function remoteLogoutEvents() {
+  return [
+    ["token", ""],
+    ["user", "{}"],
+    ["auth.logout", "other-tab-logout"],
+  ].map(([key, newValue]) => {
+    const oldValue = localStorage.getItem(key);
+    localStorage.setItem(key, newValue);
+    return new StorageEvent("storage", {
+      key,
+      oldValue,
+      newValue,
+      storageArea: localStorage,
+    });
+  });
+}
+
 let store;
 let session;
 let normalLogin;
@@ -43,6 +60,9 @@ beforeEach(async () => {
   await nextTick();
   localStorage.clear();
   sessionStorage.clear();
+  window.dispatchEvent(
+    new StorageEvent("storage", { storageArea: localStorage }),
+  );
   window.location.href = "/users";
   normalLogin = loginData("admin", ["admin"]);
   spoofLogin = loginData("user-a", ["user"]);
@@ -84,12 +104,13 @@ describe("Auth store storage selection", () => {
     expect(authService.spoof).toHaveBeenCalledWith("user-a", {
       token: normalLogin.token,
       spoof: false,
+      logoutId: "",
     });
     expect(store.user).toEqual(spoofLogin.profile);
     expect(store.token).toBe(spoofLogin.token);
     expect(store.isSpoofing).toBe(true);
     expect(store.canAdmin).toBe(false);
-    expect(JSON.parse(sessionStorage.getItem("auth.spoof"))).toEqual(
+    expect(JSON.parse(sessionStorage.getItem("auth.spoof"))).toMatchObject(
       spoofLogin,
     );
     expect(localStorage.getItem("token")).toBe(normalLogin.token);
@@ -155,7 +176,7 @@ describe("Auth store spoof response validation", () => {
     expect(store.isSpoofing).toBe(true);
     expect(store.user).toEqual(spoofLogin.profile);
     expect(store.token).toBe(spoofLogin.token);
-    expect(JSON.parse(sessionStorage.getItem("auth.spoof"))).toEqual(
+    expect(JSON.parse(sessionStorage.getItem("auth.spoof"))).toMatchObject(
       spoofLogin,
     );
     expect(localStorage.getItem("token")).toBe(normalLogin.token);
@@ -197,6 +218,7 @@ describe.each([
         expect(authService.refreshToken).toHaveBeenCalledWith({
           token: activeLogin.token,
           spoof,
+          logoutId: "",
         });
         expect(store.loggedIn).toBe(true);
         expect(store.isSpoofing).toBe(spoof);
@@ -235,6 +257,7 @@ describe.each([
     expect(authService.refreshToken).toHaveBeenCalledWith({
       token: activeLogin.token,
       spoof,
+      logoutId: "",
     });
     expect(store.loggedIn).toBe(true);
     expect(store.isSpoofing).toBe(spoof);
@@ -242,7 +265,7 @@ describe.each([
     expect(store.token).toBe(refreshedLogin.token);
     expect(store.token).not.toBe(activeLogin.token);
     if (spoof) {
-      expect(JSON.parse(sessionStorage.getItem("auth.spoof"))).toEqual(
+      expect(JSON.parse(sessionStorage.getItem("auth.spoof"))).toMatchObject(
         refreshedLogin,
       );
       expect(localStorage.getItem("token")).toBe(normalLogin.token);
@@ -266,7 +289,7 @@ describe("Auth store session cleanup", () => {
     store.onLogin(spoofLogin, { spoof: true });
     localStorage.setItem("theme", "dark");
 
-    store.logout();
+    store.stopSpoofing();
 
     expect(store.isSpoofing).toBe(false);
     expect(store.loggedIn).toBe(true);
@@ -279,25 +302,69 @@ describe("Auth store session cleanup", () => {
       normalLogin.profile,
     );
     expect(localStorage.getItem("theme")).toBe("dark");
+    expect(localStorage.getItem("auth.logout")).toBeNull();
     expect(window.location.pathname).toBe("/");
   });
 
-  it("logs out a normal session without clearing unrelated storage", async () => {
+  it.each([false, true])(
+    "clears both sessions on logout with spoofing set to %s",
+    async (spoof) => {
+      store.onLogin(normalLogin);
+      await nextTick();
+      if (spoof) store.onLogin(spoofLogin, { spoof: true });
+      localStorage.setItem("theme", "dark");
+      sessionStorage.setItem("draft", "unsaved changes");
+
+      store.logout();
+      await nextTick();
+
+      expect(store.loggedIn).toBe(false);
+      expect(store.isSpoofing).toBe(false);
+      expect(store.user).toEqual({});
+      expect(store.token).toBe("");
+      expect(localStorage.getItem("token")).toBe("");
+      expect(JSON.parse(localStorage.getItem("user"))).toEqual({});
+      expect(sessionStorage.getItem("auth.spoof")).toBeNull();
+      expect(localStorage.getItem("auth.logout")).toBeTruthy();
+      expect(localStorage.getItem("theme")).toBe("dark");
+      expect(sessionStorage.getItem("draft")).toBe("unsaved changes");
+      expect(window.location.pathname).toBe("/users");
+    },
+  );
+
+  it("cancels the spoof refresh timer after logout in another tab", async () => {
     store.onLogin(normalLogin);
     await nextTick();
-    localStorage.setItem("theme", "dark");
-    sessionStorage.setItem("draft", "unsaved changes");
+    store.onLogin(spoofLogin, { spoof: true });
 
-    store.logout();
-    await nextTick();
+    for (const event of remoteLogoutEvents()) window.dispatchEvent(event);
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
 
     expect(store.loggedIn).toBe(false);
-    expect(store.isSpoofing).toBe(false);
-    expect(store.user).toEqual({});
-    expect(store.token).toBe("");
-    expect(localStorage.getItem("token")).toBe("");
-    expect(JSON.parse(localStorage.getItem("user"))).toEqual({});
-    expect(localStorage.getItem("theme")).toBe("dark");
-    expect(sessionStorage.getItem("draft")).toBe("unsaved changes");
+    expect(sessionStorage.getItem("auth.spoof")).toBeNull();
+    expect(authService.refreshToken).not.toHaveBeenCalled();
+  });
+
+  it("ignores a pending spoof refresh after another tab writes the logout marker", async () => {
+    store.onLogin(normalLogin);
+    await nextTick();
+    store.onLogin(spoofLogin, { spoof: true });
+    let resolveRefresh;
+    authService.refreshToken.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRefresh = resolve;
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(55 * 60 * 1000);
+
+    // The logout can be visible in storage before its events reach this tab.
+    const events = remoteLogoutEvents();
+    resolveRefresh({ data: loginData("user-a", ["user"]) });
+    await nextTick();
+    expect(store.token).toBe(spoofLogin.token);
+
+    for (const event of events) window.dispatchEvent(event);
+    expect(store.loggedIn).toBe(false);
+    expect(sessionStorage.getItem("auth.spoof")).toBeNull();
   });
 });

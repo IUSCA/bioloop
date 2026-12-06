@@ -101,9 +101,14 @@ export const useAuthStore = defineStore("auth", () => {
   }
 
   function logout() {
-    const wasSpoofing = isSpoofing.value;
+    session.clearAllSessions();
+    useNotificationStore().resetSession();
+  }
+
+  function stopSpoofing() {
+    if (!isSpoofing.value) return;
     onLogout();
-    if (wasSpoofing) window.location.href = "/";
+    window.location.href = "/";
   }
 
   function refreshTokenBeforeExpiry() {
@@ -196,6 +201,7 @@ export const useAuthStore = defineStore("auth", () => {
     isSpoofing,
     initialize,
     logout,
+    stopSpoofing,
     hasRole,
     saveSettings,
     spoof,
