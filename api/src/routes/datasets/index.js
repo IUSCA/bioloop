@@ -784,7 +784,7 @@ router.patch(
   }),
 );
 
-// Record automatic staging expiry after the worker removes the staged files.
+// Confirm and record automatic staging expiry before the worker removes the staged files.
 router.post(
   '/:id/expire-staging',
   isPermittedTo('update'),

@@ -27,14 +27,20 @@ def main():
             staged_path = Path(dataset['staged_path'])
             bundle_path = Path(get_bundle_staged_path(dataset=dataset))
 
+            if not api.expire_dataset_staging(dataset['id'], dataset['staged_path'], retention_days):
+                logger.warning(
+                    'Skipping purge for dataset id:%s staged_path:%s because staging expiry was not confirmed',
+                    dataset['id'], staged_path,
+                )
+                continue
+
             if staged_path.exists():
                 shutil.rmtree(staged_path)
             if bundle_path.exists():
                 bundle_path.unlink()
 
-            if api.expire_dataset_staging(dataset['id'], dataset['staged_path'], retention_days):
-                logger.info(
-                    f'Purged staged dataset id:{dataset["id"]} name:{dataset["name"]} staged_path:{staged_path}')
+            logger.info(
+                f'Purged staged dataset id:{dataset["id"]} name:{dataset["name"]} staged_path:{staged_path}')
 
         except Exception as e:
             logger.error(f'Error purging staged dataset #{dataset["id"]} {dataset["name"]}', exc_info=e)
