@@ -1,6 +1,8 @@
 import config from "@/config";
+import { useAuthSession } from "@/services/authSession";
 import { isLiveToken, setIntersection } from "@/services/utils";
 import { setupLayouts } from "virtual:generated-layouts";
+import { watch } from "vue";
 import { createRouter, createWebHistory } from "vue-router";
 import { routes } from "vue-router/auto-routes";
 
@@ -35,10 +37,12 @@ const router = createRouter({
   routes: generatedRoutes,
 });
 
-const token = ref(useLocalStorage("token", ""));
-const user = ref(useLocalStorage("user", {}));
+const { token, user, isSpoofing, clearSession } = useAuthSession();
 
 function auth_guard(to, _from) {
+  // Explicit logout clears both sessions, including expired ones.
+  if (to.name === "/auth/logout") return;
+
   // console.log("to", to.path);
   // console.log("from", _from.path);
   // routeRequiresAuth is false only when requiresAuth is explicitly set to a
@@ -52,8 +56,12 @@ function auth_guard(to, _from) {
   if (isLiveToken(token.value)) {
     isLoggedIn = true;
   } else {
-    // JWT expired, remove user from local storage
-    token.value = "";
+    const wasSpoofing = isSpoofing.value;
+    clearSession();
+    if (wasSpoofing) {
+      window.location.href = "/";
+      return false;
+    }
   }
 
   if (routeRequiresAuth) {
@@ -99,6 +107,16 @@ function auth_guard(to, _from) {
 
 // Authentication and Authorization navigation guard
 router.beforeEach(auth_guard);
+
+watch(token, (currentToken, previousToken) => {
+  if (
+    previousToken &&
+    !currentToken &&
+    router.currentRoute.value.meta.requiresAuth !== false
+  ) {
+    router.replace({ name: "/auth/" });
+  }
+});
 
 // set title based on route record meta properties after navigation
 // https://github.com/vuejs/vue-router/issues/914#issuecomment-1019253370
