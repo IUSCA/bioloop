@@ -39,7 +39,7 @@
     "the-big-username-blacklist": "^1.5.2",
     "turndown": "^7.1.2",
     "tus-js-client": "^4.3.1",
-    "vue": "^3.3.4",
+    "vue": "^3.5.47",
     "vue-echarts": "^7.0.3",
     "vue-router": "^4.2.5",
     "vuestic-ui": "^1.9.11"
