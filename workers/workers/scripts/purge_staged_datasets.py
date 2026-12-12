@@ -14,29 +14,30 @@ MAX_PURGES = config['stage']['purge']['max_purges']
 
 
 def main():
-    datasets = api.get_all_datasets(days_since_last_staged=config['stage']['purge']['days_to_live'], bundle=True)
+    retention_days = config['stage']['purge']['days_to_live']
+    datasets = api.get_all_datasets(days_since_last_staged=retention_days, bundle=True)
 
     if len(datasets) > MAX_PURGES:
         logger.warning(
             f"Number of staged datasets to purge is more than {MAX_PURGES} MAX_PURGES. "
             f"Only the first {MAX_PURGES} staged datasets will be purged")
 
-    update_data = {
-        'is_staged': False,
-        'staged_path': None
-    }
     for dataset in datasets[:MAX_PURGES]:
         try:
             staged_path = Path(dataset['staged_path'])
             bundle_path = Path(get_bundle_staged_path(dataset=dataset))
 
+            if not api.expire_dataset_staging(dataset['id'], dataset['staged_path'], retention_days):
+                logger.warning(
+                    'Skipping purge for dataset id:%s staged_path:%s because staging expiry was not confirmed',
+                    dataset['id'], staged_path,
+                )
+                continue
+
             if staged_path.exists():
                 shutil.rmtree(staged_path)
             if bundle_path.exists():
                 bundle_path.unlink()
-
-            api.update_dataset(dataset_id=dataset['id'], update_data=update_data)
-            api.add_state_to_dataset(dataset_id=dataset['id'], state='PURGED')
 
             logger.info(
                 f'Purged staged dataset id:{dataset["id"]} name:{dataset["name"]} staged_path:{staged_path}')
