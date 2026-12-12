@@ -3,7 +3,6 @@ name = "workers"
 version = "0.1.0"
 description = "Worker processes"
 authors = ["Deepak Duggirala <deepakduggi@gmail.com>"]
-readme = "README.md"
 
 [tool.poetry.dependencies]
 python = "~3.10"
