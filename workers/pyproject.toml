@@ -8,7 +8,7 @@ readme = "README.md"
 [tool.poetry.dependencies]
 python = "~3.10"
 celery = "~5.2.7"        # 3.3 has broken the app
-python-dotenv = "^1.0.1"
+python-dotenv = "^1.2.2"
 sca-rhythm = "^0.6.15"
 requests = "^2.32.4"
 urllib3 = "<2"           # because of ssl conflicts
