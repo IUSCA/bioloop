@@ -1,0 +1,263 @@
+--- a/extensions/default/src/init.ts
++++ b/extensions/default/src/init.ts
+@@ -1,5 +1,7 @@
+ import { DicomMetadataStore, classes } from '@ohif/core';
+ import { calculateSUVScalingFactors } from '@cornerstonejs/calculate-suv';
++
++import { installRequestErrors } from './utils/cfndapRequestErrors';
+ 
+ import getPTImageIdInstanceMetadata from './getPTImageIdInstanceMetadata';
+ import { registerHangingProtocolAttributes } from './hangingprotocols';
+@@ -17,6 +19,7 @@
+   commandsManager,
+   hotkeysManager,
+ }: withAppTypes): void {
++  installRequestErrors(servicesManager);
+   const { toolbarService, cineService, viewportGridService } = servicesManager.services;
+ 
+   toolbarService.registerEventForToolbarUpdate(cineService, [
+--- a/extensions/default/src/DicomWebDataSource/index.ts
++++ b/extensions/default/src/DicomWebDataSource/index.ts
+@@ -11,6 +11,7 @@
+ import dcm4cheeReject from './dcm4cheeReject.js';
+ 
+ import getImageId from './utils/getImageId.js';
++import { isNonImageObject } from '../utils/cfndapRequestErrors';
+ import dcmjs from 'dcmjs';
+ import { retrieveStudyMetadata, deleteStudyMetadataPromise } from './retrieveStudyMetadata.js';
+ import StaticWadoClient from './utils/StaticWadoClient';
+@@ -306,6 +307,7 @@
+         }
+         if (dicomWebConfig.thumbnailRendering === 'rendered') {
+           return async function getThumbnailSrc() {
++            if (isNonImageObject(instance)) return null;
+             const { StudyInstanceUID, SeriesInstanceUID, SOPInstanceUID } = instance;
+             const bulkDataURI = `${dicomWebConfig.wadoRoot}/studies/${StudyInstanceUID}/series/${SeriesInstanceUID}/instances/${SOPInstanceUID}/rendered?accept=image/jpeg`;
+             return URL.createObjectURL(
+@@ -400,9 +402,10 @@
+             queryParams: {
+               limit: 1,
+               offset,
+-              includefield: '00080018',
++              includefield: '00080018,00080016',
+             },
+           });
++          if (isNonImageObject(instances?.[0])) return null;
+           const SOPInstanceUID = instances?.[0]?.['00080018']?.Value?.[0];
+ 
+           if (!SOPInstanceUID) {
+@@ -671,7 +674,8 @@
+       });
+ 
+       if (returnPromises) {
+-        Promise.all(seriesDeliveredPromises).then(() => setSuccessFlag());
++        // Deferred loaders store metadata before resolving; do not mark the whole
++        // study loaded while most series have not even been requested.
+         return seriesPromises;
+       } else {
+         await Promise.all(seriesDeliveredPromises);
+--- a/extensions/default/src/DicomWebDataSource/wado/retrieveMetadataLoaderAsync.js
++++ b/extensions/default/src/DicomWebDataSource/wado/retrieveMetadataLoaderAsync.js
+@@ -13,44 +13,33 @@
+   thenFunction = undefined;
+   rejectFunction = undefined;
+ 
+-  setMetadata(metadata) {
+-    this.metadata = metadata;
+-  }
+-  setProcessFunction(func) {
+-    this.processFunction = func;
+-  }
+-  getPromise() {
+-    return this.start();
+-  }
++  setMetadata(metadata) { this.metadata = metadata; }
++  setProcessFunction(func) { this.processFunction = func; }
++  getPromise() { return this.start(); }
+   start() {
+-    if (this.internalPromise) {
+-      return this.internalPromise;
+-    }
+-    this.internalPromise = this.processFunction();
+-    // in case then and reject functions called before start
+-    if (this.thenFunction) {
+-      this.then(this.thenFunction);
+-      this.thenFunction = undefined;
+-    }
+-    if (this.rejectFunction) {
+-      this.reject(this.rejectFunction);
+-      this.rejectFunction = undefined;
+-    }
++    if (this.internalPromise) return this.internalPromise;
++    this.internalPromise = Promise.resolve()
++      .then(() => this.processFunction())
++      .then(async metadata => {
++        // Store metadata before callers declare hydration complete. Keep this
++        // callback for a later manual retry if retrieval or storage fails.
++        if (this.thenFunction) await this.thenFunction(metadata);
++        return metadata;
++      })
++      .catch(error => {
++        this.internalPromise = undefined;
++        if (this.rejectFunction) this.rejectFunction(error);
++        throw error;
++      });
+     return this.internalPromise;
+   }
+   then(func) {
+-    if (this.internalPromise) {
+-      return this.internalPromise.then(func);
+-    } else {
+-      this.thenFunction = func;
+-    }
++    if (this.internalPromise) return this.internalPromise.then(func);
++    this.thenFunction = func;
+   }
+   reject(func) {
+-    if (this.internalPromise) {
+-      return this.internalPromise.reject(func);
+-    } else {
+-      this.rejectFunction = func;
+-    }
++    if (this.internalPromise) return this.internalPromise.catch(func);
++    this.rejectFunction = func;
+   }
+ }
+ /**
+--- a/platform/app/src/routes/Mode/defaultRouteInit.ts
++++ b/platform/app/src/routes/Mode/defaultRouteInit.ts
+@@ -75,6 +75,10 @@
+       })
+       .catch(error => {
+         hydratingSeriesUIDs.delete(seriesInstanceUID);
++        hydrationPromises.delete(seriesInstanceUID);
++        (window as any).__CFNDAP_OHIF_ERRORS__?.report({
++          key: 'series', message: 'Unable to load this series. Select it again to retry. If this continues, return to the dataset page.',
++        });
+         dispatchCatalogChange('cfndap:series-metadata-hydration-failed');
+         throw error;
+       });
+--- a/extensions/default/src/Panels/StudyBrowser/PanelStudyBrowser.tsx
++++ b/extensions/default/src/Panels/StudyBrowser/PanelStudyBrowser.tsx
+@@ -57,6 +57,7 @@
+   const thumbnailLoadQueueRef = useRef([]);
+   const thumbnailLoadInFlightRef = useRef(0);
+   const thumbnailLoadRequestedRef = useRef(new Set());
++  const thumbnailFailureAtRef = useRef(new Map());
+   const thumbnailCacheOrderRef = useRef([]);
+   const visibleThumbnailIdsRef = useRef(new Set());
+ 
+@@ -186,11 +187,16 @@
+             SeriesInstanceUID: dSet.SeriesInstanceUID,
+             instanceCount: dSet.numInstances,
+           });
+-        } catch {
+-          // Some MR-labelled objects, such as Raw Data Storage, have no renderable pixels.
+-          markLazyPreviewUnavailable(displaySetInstanceUID);
+-          return;
+-        }
++        } catch (error) {
++          const status = error?.status ?? error?.response?.status;
++          if ([400, 404, 406, 415, 422].includes(status)) {
++            markLazyPreviewUnavailable(displaySetInstanceUID);
++            return;
++          }
++          // Network/auth/server errors must not permanently blacklist a preview.
++          throw error;
++        }
++        if (!thumbnailSrc) markLazyPreviewUnavailable(displaySetInstanceUID);
+ 
+         if (
+           thumbnailSrc &&
+@@ -240,6 +246,7 @@
+   const scheduleThumbnailLoad = useCallback(
+     dSet => {
+       const displaySetInstanceUID = dSet.displaySetInstanceUID;
++      if (Date.now() - (thumbnailFailureAtRef.current.get(displaySetInstanceUID) || 0) < 30000) return;
+       if (thumbnailLoadRequestedRef.current.has(displaySetInstanceUID)) {
+         return;
+       }
+@@ -261,7 +268,10 @@
+           loadThumbnail(queuedDisplaySet)
+             .catch(error => {
+               thumbnailLoadRequestedRef.current.delete(queuedDisplaySet.displaySetInstanceUID);
+-              console.warn('Unable to load Study Browser thumbnail', error);
++              thumbnailFailureAtRef.current.set(queuedDisplaySet.displaySetInstanceUID, Date.now());
++              (window as any).__CFNDAP_OHIF_ERRORS__?.report({
++                status: error?.status ?? error?.response?.status ?? 0, preview: true,
++              });
+             })
+             .finally(() => {
+               thumbnailLoadInFlightRef.current -= 1;
+@@ -354,7 +364,12 @@
+       }
+ 
+       const seriesInstanceUID = displaySetInstanceUID.replace('cfndap-lazy:', '');
+-      await (window as any).__CFNDAP_OHIF_LAZY_SERIES_METADATA__?.hydrateSeries(seriesInstanceUID);
++      try {
++        await (window as any).__CFNDAP_OHIF_LAZY_SERIES_METADATA__?.hydrateSeries(seriesInstanceUID);
++      } catch {
++        // The registry reports the failure and resets the request for manual retry.
++        return;
++      }
+ 
+       const hydratedDisplaySet = displaySetService
+         .getActiveDisplaySets()
+@@ -372,8 +387,18 @@
+     }
+ 
+     const seriesInstanceUID = displaySetInstanceUID.replace('cfndap-lazy:', '');
+-    await (window as any).__CFNDAP_OHIF_LAZY_SERIES_METADATA__?.hydrateSeries(seriesInstanceUID);
+-  }, []);
++    try {
++      await (window as any).__CFNDAP_OHIF_LAZY_SERIES_METADATA__?.hydrateSeries(seriesInstanceUID);
++      const displaySets = displaySetService.getActiveDisplaySets();
++      if (!displaySets.some(ds => ds.SeriesInstanceUID === seriesInstanceUID)) {
++        (window as any).__CFNDAP_OHIF_ERRORS__?.report({
++          key: 'unsupported-series', message: 'This series contains no images supported by this viewing mode. Other series remain available.',
++        });
++      }
++    } catch {
++      // Keep the preview card clickable; selecting it again starts a fresh request.
++    }
++  }, [displaySetService]);
+ 
+   // ~~ studyDisplayList
+   useEffect(() => {
+@@ -429,7 +454,14 @@
+       });
+     }
+ 
+-    StudyInstanceUIDs.forEach(sid => fetchStudiesForPatient(sid));
++    StudyInstanceUIDs.forEach(sid => {
++      fetchStudiesForPatient(sid).catch(() => {
++        fetchedStudiesRef.current.delete(sid);
++        (window as any).__CFNDAP_OHIF_ERRORS__?.report({
++          key: 'study-list', message: 'Unable to load the study list. Reload the viewer to try again.',
++        });
++      });
++    });
+   }, [StudyInstanceUIDs, dataSource, getStudiesForPatientByMRN, navigate, primaryStudyOnly]);
+ 
+   // ~~ Initial Thumbnails
+--- a/extensions/cornerstone/src/init.tsx
++++ b/extensions/cornerstone/src/init.tsx
+@@ -306,8 +306,17 @@
+    * @param event
+    */
+   const imageLoadFailedHandler = ({ detail }) => {
++    const error = detail?.error;
++    if (error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') return;
++    const status = Number(error?.status ?? error?.response?.status);
++    (window as any).__CFNDAP_OHIF_ERRORS__?.report(status >= 400 ? { status } : {
++      key: 'image-data',
++      message: 'An image could not be loaded or decoded. Try selecting the series again. Other series may still be viewed.',
++    });
+     const handler = errorHandler.getHTTPErrorHandler();
+-    handler(detail.error);
++    // The default handler may be absent; do not throw another error while
++    // reporting the original image retrieval or decoding failure.
++    if (typeof handler === 'function') handler(error);
+   };
+ 
+   eventTarget.addEventListener(EVENTS.IMAGE_LOAD_FAILED, imageLoadFailedHandler);

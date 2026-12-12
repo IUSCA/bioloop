@@ -1,0 +1,226 @@
+--- a/extensions/cornerstone/src/utils/initCfndapSeriesCacheInstrumentation.ts
++++ b/extensions/cornerstone/src/utils/initCfndapSeriesCacheInstrumentation.ts
+@@ -29,9 +29,6 @@
+ 
+ export default function initCfndapSeriesCacheInstrumentation(ohif, segmentationService) {
+   const debugApi = (window as any).__CFNDAP_OHIF_DEBUG__;
+-  if (!debugApi?.enabled?.()) {
+-    return;
+-  }
+ 
+   const csCache = cache as any;
+   if (csCache.__cfndapSeriesCacheInstrumentationInstalled) {
+@@ -53,6 +50,8 @@
+       return false;
+     }
+   };
++
++  if (!debugApi?.enabled?.() && !isAutoEvictionEnabled()) return;
+ 
+   const appendEvent = (action: CacheEvent['action'], entry: CacheEntry) => {
+     if (events.length < MAX_EVENT_SAMPLES) {
+@@ -265,7 +264,8 @@
+ 
+     if (results.length) {
+       autoEvictions.push({ atMs: Math.round(performance.now()), results });
+-      console.log('[CFNDAP][OHIF][auto-series-cache-eviction]', results);
++      if (autoEvictions.length > 50) autoEvictions.shift();
++      if (debugApi?.enabled?.()) console.log('[CFNDAP][OHIF][auto-series-cache-eviction]', results);
+     }
+     return results;
+   };
+--- a/extensions/default/src/DicomWebDataSource/index.ts
++++ b/extensions/default/src/DicomWebDataSource/index.ts
+@@ -11,6 +11,7 @@
+ import dcm4cheeReject from './dcm4cheeReject.js';
+ 
+ import getImageId from './utils/getImageId.js';
++import { isSeriesVisible, notifyNoMatchingSeries } from '../utils/cfndapSeriesPolicy';
+ import { isNonImageObject } from '../utils/cfndapRequestErrors';
+ import dcmjs from 'dcmjs';
+ import { retrieveStudyMetadata, deleteStudyMetadataPromise } from './retrieveStudyMetadata.js';
+@@ -488,7 +489,8 @@
+       );
+ 
+       // first naturalize the data
+-      const naturalizedInstancesMetadata = data.map(naturalizeDataset);
++      const naturalizedInstancesMetadata = data.map(naturalizeDataset).filter(isSeriesVisible);
++      if (!naturalizedInstancesMetadata.length) notifyNoMatchingSeries();
+ 
+       const seriesSummaryMetadata = {};
+       const instancesPerSeries = {};
+@@ -611,7 +613,7 @@
+ 
+       // Async load series, store as retrieved
+       function storeInstances(instances) {
+-        const naturalizedInstances = instances.map(addRetrieveBulkData);
++        const naturalizedInstances = instances.map(addRetrieveBulkData).filter(isSeriesVisible);
+ 
+         // Adding instanceMetadata to OHIF MetadataProvider
+         naturalizedInstances.forEach(instance => {
+@@ -645,7 +647,9 @@
+           instance.imageId = imageId;
+         });
+ 
+-        DicomMetadataStore.addInstances(naturalizedInstances, madeInClient);
++        if (naturalizedInstances.length) {
++          DicomMetadataStore.addInstances(naturalizedInstances, madeInClient);
++        }
+       }
+ 
+       function setSuccessFlag() {
+--- a/extensions/default/src/DicomWebDataSource/wado/retrieveMetadataLoaderAsync.js
++++ b/extensions/default/src/DicomWebDataSource/wado/retrieveMetadataLoaderAsync.js
+@@ -1,10 +1,11 @@
+ import dcmjs from 'dcmjs';
++import { isSeriesVisible, notifyNoMatchingSeries } from '../../utils/cfndapSeriesPolicy';
+ import { sortStudySeries } from '@ohif/core/src/utils/sortStudy';
+ import RetrieveMetadataLoader from './retrieveMetadataLoader';
+ 
+ // Keep the catalog fields needed to label a deferred series without retrieving
+ // its full instance metadata.
+-const includeField = ['00080021', '00080031', '0008103E', '00200011', '00201209'].join(',');
++const includeField = ['00080021', '00080031', '00080060', '00080062', '0008103E', '00200011', '00201209'].join(',');
+ 
+ export class DeferredPromise {
+   metadata = undefined;
+@@ -112,8 +113,9 @@
+     const sortFunction = this.sortFunction;
+ 
+     const { naturalizeDataset } = dcmjs.data.DicomMetaDictionary;
+-    const naturalized = result.map(naturalizeDataset);
++    const naturalized = result.map(naturalizeDataset).filter(isSeriesVisible);
+ 
++    if (!naturalized.length) notifyNoMatchingSeries();
+     return sortStudySeries(naturalized, sortCriteria, sortFunction);
+   }
+ 
+--- a/extensions/default/src/Panels/StudyBrowser/PanelStudyBrowser.tsx
++++ b/extensions/default/src/Panels/StudyBrowser/PanelStudyBrowser.tsx
+@@ -1,3 +1,4 @@
++import { isSeriesVisible } from '../../utils/cfndapSeriesPolicy';
+ import React, { useState, useEffect, useCallback, useRef } from 'react';
+ import { useImageViewer } from '@ohif/ui-next';
+ import { useSystem, utils } from '@ohif/core';
+@@ -85,7 +86,7 @@
+     }
+ 
+     setLazyCatalogDisplaySets(
+-      lazyMetadataApi.getCatalog().map(series => {
++      lazyMetadataApi.getCatalog().filter(isSeriesVisible).map(series => {
+         const displaySetInstanceUID = `cfndap-lazy:${series.seriesInstanceUID}`;
+         return {
+           displaySetInstanceUID,
+@@ -325,7 +326,8 @@
+     setViewPresets(newViewPresets);
+   };
+ 
+-  const mapDisplaySetsWithState = customMapDisplaySets || _mapDisplaySets;
++  const mapDisplaySetsWithState = (displaySets, ...args) =>
++    (customMapDisplaySets || _mapDisplaySets)(displaySets.filter(isSeriesVisible), ...args);
+ 
+   const runDoubleClickThumbnailHandler = useCallback(
+     async displaySetInstanceUID => {
+--- a/platform/app/public/config/default.js
++++ b/platform/app/public/config/default.js
+@@ -128,6 +128,7 @@
+     return Number.isFinite(bytes) ? bytes : null;
+   };
+   const snapshot = (label, details = {}) => {
++    if (!isEnabled()) return;
+     const entry = {
+       label,
+       atMs: Math.round(performance.now()),
+@@ -141,6 +142,7 @@
+     return entry;
+   };
+   const mark = (name, details) => {
++    if (!isEnabled()) return;
+     performance.mark(`cfndap:${name}`);
+     return snapshot(name, details);
+   };
+@@ -157,6 +159,7 @@
+     snapshot,
+     markStudyLoadStart: details => mark('study-load-start', details),
+     markFirstImageRendered: details => {
++      if (!isEnabled()) return;
+       if (state.firstImageRenderedAtMs !== null) {
+         return snapshot('image-rendered', { ...details, isFirstImage: false });
+       }
+--- a/platform/app/src/routes/index.tsx
++++ b/platform/app/src/routes/index.tsx
+@@ -108,7 +108,7 @@
+       ? routerBasename.substring(0, routerBasename.length - 1)
+       : routerBasename;
+ 
+-  console.log('Registering worklist route', routerBasename, path);
++  if ((window as any).__CFNDAP_OHIF_DEBUG__?.enabled?.()) console.log('Registering worklist route', routerBasename, path);
+ 
+   const WorkListRoute = {
+     path: '/',
+--- a/platform/core/src/log.js
++++ b/platform/core/src/log.js
+@@ -1,14 +1,18 @@
++const diagnosticsEnabled = () =>
++  typeof window !== 'undefined' && window.__CFNDAP_OHIF_DEBUG__?.enabled?.();
+ const log = {
+   error: console.error,
+   warn: console.warn,
+-  info: console.log,
+-  trace: console.trace,
+-  debug: console.debug,
++  info: (...args) => { if (diagnosticsEnabled()) console.log(...args); },
++  trace: (...args) => { if (diagnosticsEnabled()) console.trace(...args); },
++  debug: (...args) => { if (diagnosticsEnabled()) console.debug(...args); },
+   time: key => {
++    if (!diagnosticsEnabled()) return;
+     log.timingKeys[key] = true;
+     console.time(key);
+   },
+   timeEnd: key => {
++    if (!diagnosticsEnabled()) return;
+     if (!log.timingKeys[key]) {
+       return;
+     }
+--- a/platform/core/src/services/HangingProtocolService/HangingProtocolService.ts
++++ b/platform/core/src/services/HangingProtocolService/HangingProtocolService.ts
+@@ -1510,7 +1510,7 @@
+     const matchingScores = [];
+     let highestSeriesMatchingScore = 0;
+ 
+-    console.log('ProtocolEngine::matchImages', studyMatchingRules, seriesMatchingRules);
++    if ((window as any).__CFNDAP_OHIF_DEBUG__?.enabled?.()) console.log('ProtocolEngine::matchImages', studyMatchingRules, seriesMatchingRules);
+     const matchActiveOnly = this.protocol.numberOfPriorsReferenced === -1;
+     this.studies.forEach((study, studyInstanceUIDsIndex) => {
+       // Skip non-active if active only
+@@ -1610,7 +1610,7 @@
+ 
+     const bestMatch = matchingScores[0];
+ 
+-    console.log('ProtocolEngine::matchImages bestMatch', bestMatch, matchingScores);
++    if ((window as any).__CFNDAP_OHIF_DEBUG__?.enabled?.()) console.log('ProtocolEngine::matchImages bestMatch', bestMatch, matchingScores);
+ 
+     return {
+       bestMatch,
+--- a/platform/core/src/services/StudyPrefetcherService/StudyPrefetcherService.ts
++++ b/platform/core/src/services/StudyPrefetcherService/StudyPrefetcherService.ts
+@@ -656,7 +656,7 @@
+     }
+ 
+     if (!this.config.enabled) {
+-      console.log('StudyPrefetcher is not enabled');
++      if ((window as any).__CFNDAP_OHIF_DEBUG__?.enabled?.()) console.log('StudyPrefetcher is not enabled');
+       return;
+     }
+ 
+--- a/platform/ui-next/src/contextProviders/DragAndDropProvider.tsx
++++ b/platform/ui-next/src/contextProviders/DragAndDropProvider.tsx
+@@ -21,7 +21,7 @@
+   const backend = HTML5Backend; // isTouchDevice ? TouchBackend : HTML5Backend;
+   const opts = {}; // isTouchDevice ? { enableMouseEvents: true } : {};
+ 
+-  console.log('using... touch backend?', isTouchDevice);
++  if ((window as any).__CFNDAP_OHIF_DEBUG__?.enabled?.()) console.log('using... touch backend?', isTouchDevice);
+ 
+   return (
+     <DndProvider
