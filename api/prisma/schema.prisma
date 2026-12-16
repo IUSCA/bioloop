@@ -195,6 +195,7 @@ model user {
   // created_datasets           dataset_create_log[]
   alerts_created             alert[]
   owned_import_sources       import_source[]
+  revoked_workflows          workflow[]          @relation("revoked_workflows")
 }
 
 model user_password {
@@ -294,6 +295,8 @@ model workflow {
   initiator        user?             @relation("initiated_workflows", fields: [initiator_id], references: [id], onDelete: SetNull)
   metadata         Json?
   worker_processes worker_process[]
+  revoked_by_id    Int?
+  revoked_by       user?             @relation("revoked_workflows", fields: [revoked_by_id], references: [id], onDelete: SetNull)
 }
 
 model metric {
